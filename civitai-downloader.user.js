@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.2.21
+// @version      1.2.22
 // @description  This extension is designed to automatically download Civitai models with their preview images and metadata (JSON).
 // @author       nihedon, abel1502
 // @match        https://civitai.com/*
@@ -401,7 +401,7 @@ function downloadAll(modelId, modelUrl) {
             const json = JSON.parse(res.responseText);
             const modelInfo = json.files.find((f) => f.type !== "Training Data");
             if (modelInfo) {
-                const descriptionDiv = $(mainContentsSelector).find("div[class*=ModelVersionDetails_mainSection] div[class*=TypographyStylesWrapper_root]").get(0);
+                const descriptionDiv = $(mainContentsSelector).find("[class*=ModelVersionDetails] .mantine-TypographyStylesProvider-root").get(0);
                 const description = descriptionDiv ? descriptionDiv.innerText : null;
                 const fileNameBase = modelInfo.name.replace(/\.[^\.]+$/, "");
                 downloadModelFile(modelUrl, fileNameBase, modelInfo.name);
