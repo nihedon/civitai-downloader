@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.2.23
+// @version      1.2.24
 // @description  This extension is designed to automatically download Civitai models with their preview images and metadata (JSON).
 // @author       nihedon, abel1502
 // @match        https://civitai.com/*
@@ -59,7 +59,6 @@ function setOption(key, value) {
 const $ = jQuery;
 
 const API_MODEL_VERSIONS = `https://${location.hostname}/api/v1/model-versions/`;
-const API_MODELS = `https://${location.hostname}/api/v1/models/`;
 
 const INTERVAL = 500;
 const TOAST_DEFAULT_DURATION = 3000; // ms
@@ -296,10 +295,7 @@ function bind() {
                 } else {
                     e.preventDefault();
                     e.stopPropagation();
-                    const modelUrl = e.currentTarget.href;
-                    getModelId(modelUrl).then((modelId) => {
-                        downloadAll(modelId, modelUrl);
-                    });
+                    downloadAll(e.currentTarget.href);
                 }
             };
             $link.on("click.downloader", allDownloadFunc);
@@ -374,38 +370,53 @@ function createOptionMenu() {
     return $container;
 }
 
-function getId() {
-    return document.location.pathname.split(/[\/\?]/)[2];
-}
-
-async function getModelId(modelUrl) {
-    const match = document.location.search.match(/modelVersionId=(\d+)/);
-    if (match && match.length > 1) {
-        return match[1];
+function findDownloadFile(files, modelUrl) {
+    const params = modelUrl.searchParams;
+    if (params.has("fileId")) {
+        return files.find((file) => String(file.id) === params.get("fileId"));
     }
 
-    const id = getId();
-    const res = await fetch(API_MODELS + id);
-    const json = await res.json();
-    if (json.modelVersions.length) {
-        return json.modelVersions[0].id;
-    }
-    return modelUrl.match(/models\/(\d+)/)[1];
+    const selectors = ["type", "format", "size", "fp", "quantType"].filter((key) => params.has(key));
+    const candidates = files.filter((file) => {
+        // Training data is only selected when the clicked link requests it explicitly.
+        if (file.type === "Training Data" && params.get("type") !== file.type) {
+            return false;
+        }
+        const fileParams = file.downloadUrl ? new URL(file.downloadUrl, modelUrl).searchParams : null;
+        return selectors.every((key) => {
+            const value = fileParams?.get(key) ?? (key === "type" ? file.type : file.metadata?.[key]);
+            return value === params.get(key);
+        });
+    });
+    return candidates.find((file) => file.primary) ?? (candidates.length === 1 ? candidates[0] : undefined);
 }
 
-function downloadAll(modelId, modelUrl) {
+function downloadAll(downloadUrl) {
+    const modelUrl = new URL(downloadUrl);
+    const modelId = modelUrl.pathname.match(/^\/api\/download\/models\/(\d+)\/?$/)?.[1];
+    if (!modelId) {
+        downloadHref(downloadUrl, null);
+        return;
+    }
+
     const metaInfoToast = Toast.showProgress("Fetching metadata...");
     GM_xmlhttpRequest({
         method: "GET",
         url: API_MODEL_VERSIONS + modelId,
         onload: function (res) {
             const json = JSON.parse(res.responseText);
-            const modelInfo = json.files.find((f) => f.type !== "Training Data");
+            const modelInfo = findDownloadFile(json.files ?? [], modelUrl);
             if (modelInfo) {
+                const fileParams = modelInfo.downloadUrl ? new URL(modelInfo.downloadUrl, modelUrl).searchParams : null;
+                const fileId = fileParams?.get("fileId") ?? (modelInfo.primary ? modelInfo.id : null);
+                if (fileId && !modelUrl.searchParams.has("fileId")) {
+                    // Keep the clicked link's host and options while fixing the file it serves.
+                    modelUrl.searchParams.set("fileId", fileId);
+                }
                 const descriptionDiv = $(mainContentsSelector).find("[class*=ModelVersionDetails] .mantine-TypographyStylesProvider-root").get(0);
                 const description = descriptionDiv ? descriptionDiv.innerText : null;
                 const fileNameBase = modelInfo.name.replace(/\.[^\.]+$/, "");
-                downloadModelFile(modelUrl, fileNameBase, modelInfo.name);
+                downloadModelFile(modelUrl.href, fileNameBase, modelInfo.name);
                 downloadMetaFile(json, fileNameBase);
                 metaInfoToast.showSuccess(`${fileNameBase}.civitai.info downloaded`);
                 downloadImageFile(json, fileNameBase, 0);
@@ -414,7 +425,8 @@ function downloadAll(modelId, modelUrl) {
                     Toast.showSuccess(`${fileNameBase}.description.txt downloaded`);
                 }
             } else {
-                metaInfoToast.showInfo("No downloadable file found.");
+                downloadHref(downloadUrl, null);
+                metaInfoToast.showInfo("Could not identify the model file for the preview and metadata.");
             }
         },
         onerror: function (err) {
