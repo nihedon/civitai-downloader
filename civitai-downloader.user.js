@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Civitai downloader
 // @namespace    http://tampermonkey.net/
-// @version      1.2.24
+// @version      1.2.25
 // @description  This extension is designed to automatically download Civitai models with their preview images and metadata (JSON).
 // @author       nihedon, abel1502
 // @match        https://civitai.com/*
@@ -16,7 +16,6 @@
 // @downloadURL  https://github.com/nihedon/civitai-downloader/raw/main/civitai-downloader.user.js
 // @updateURL    https://github.com/nihedon/civitai-downloader/raw/main/civitai-downloader.user.js
 // @resource     MATERIAL_ICONS https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined
-// @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
 // @grant        GM_download
 // @grant        GM_getResourceText
@@ -60,7 +59,6 @@ const $ = jQuery;
 
 const API_MODEL_VERSIONS = `https://${location.hostname}/api/v1/model-versions/`;
 
-const INTERVAL = 500;
 const TOAST_DEFAULT_DURATION = 3000; // ms
 const TOAST_DEFAULT_EASE_DURATION = 160; // ms
 
@@ -139,8 +137,6 @@ const OPTION_ITEM_STYLE = {
     "font-size": "14px",
 };
 
-let intervalId;
-
 const createCssSyntax = (selector, dic) =>
     `${selector} { ${
         Object.entries(dic)
@@ -158,6 +154,8 @@ const css =
     createCssSyntax(".downloader-effect-optional::before", BUTTON_OPTIONAL_BEFORE_STYLE) +
     createCssSyntax(".mantine-Menu-dropdown > .mantine-Menu-item.downloader-effect::before", { "top": "0px" }) +
     createCssSyntax(".downloader-effect::after", BUTTON_AFTER_STYLE) +
+    createCssSyntax(":has(> .downloader-options-container)", { "display": "flex", "flex-direction": "row" }) +
+    createCssSyntax(".mantine-Card-root:has(.downloader-options-container)", { "overflow": "visible" }) +
     createCssSyntax(".downloader-options-container", OPTIONS_CONTAINER_STYLE) +
     createCssSyntax(".downloader-options-btn", OPTIONS_BTN_STYLE) +
     createCssSyntax(".downloader-options-btn:hover", { "background-color": "rgba(255,255,255,0.1)" }) +
@@ -172,139 +170,86 @@ const css =
 
 GM_addStyle(css);
 
-(function () {
-    "use strict";
+const mainContentsSelector = "main > div:nth-child(2) > div:nth-child(1) > div:nth-child(1) > div:nth-of-type(3) > div:nth-child(1) > div:nth-child(1)";
+const downloadLinkSelector = "a[href^='/api/download/models/']:not([data-disabled='true'])";
+const modelPagePattern = /^\/models\/\d+(?:\/|$)/;
 
-    const orgFetch = unsafeWindow.fetch;
-    unsafeWindow.fetch = async (...args) => {
-        try {
-            const url = args?.[0];
-            if (url) {
-                const pathname = new URL(url, "http://dummy.com/").pathname;
-                if (pathname === "/api/internal/pulse") {
-                    const body = JSON.parse(args[1].body);
-                    if (body.entityType === "ModelVersion") {
-                        bind();
-                    }
-                }
-            }
-        } catch (e) {
-            console.debug(e);
-        }
-        return orgFetch(...args);
-    };
-    if (document.location.pathname.match(/^\/models\/\d+\//) !== null) {
-        bind();
+bindDownloadButtons();
+
+// Capture once so site re-renders cannot attach another handler to the same link.
+document.addEventListener("click", (event) => {
+    const link = event.target.closest?.(downloadLinkSelector);
+    if (!link || !modelPagePattern.test(location.pathname) || !isDownloadButton(link)) {
+        return;
     }
-})();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    downloadAll(link.href);
+}, true);
 
-// var mainContentsSelector = "main > div:nth-child(2) > div:nth-child(1) > div:nth-of-type(3) > div:nth-child(1) > div:nth-child(1)";
-var mainContentsSelector = "main > div:nth-child(2) > div:nth-child(1) > div:nth-child(1) > div:nth-of-type(3) > div:nth-child(1) > div:nth-child(1)";
-
-var modelVersionButtonsSelector = ".mantine-Container-root > .mantine-Stack-root > .mantine-Group-root .mantine-Button-root";
-
-function bind() {
-    if (intervalId !== undefined) {
-        clearInterval(intervalId);
-        intervalId = undefined;
-    }
-
-    const $mainContents = $(mainContentsSelector);
-    // model version buttons
-    const $modelVersionButtons = $(modelVersionButtonsSelector);
-    $modelVersionButtons.off("click.downloader");
-    $modelVersionButtons.on("click.downloader", (e) => {
-        let $btn = $(e.target);
-        if (!$btn.hasClass("mantine-Button-root")) {
-            $btn = $btn.closest(".mantine-Button-root");
-        }
-        const colorCodes = [...$btn.css("background-color").matchAll("\\d+")].map((c) => Number.parseInt(c[0]));
-        // If the blue component is greater than 0x80, consider it an active.
-        if (!(colorCodes[0] < 0x80 && colorCodes[1] < 0x80 && colorCodes[2] > 0x80)) {
-            $mainContents.find(".downloader-binded").removeClass("downloader-binded");
-            $mainContents.find(".downloader-effect").removeClass("downloader-effect");
-        }
-    });
-    intervalId = setInterval(() => {
-        const $downloadButton = $mainContents.find("a[href^='/api/download/models/']");
-        if (!$downloadButton.parent().is(".download-button-container")) {
-            $downloadButton.each((_, button) => {
-                const $button = $(button);
-                if ($button.closest(".mantine-Accordion-content").length) {
-                    return;
-                }
-                const $buttonWrapper = $("<div>")
-                    .css({
-                        "display": "flex",
-                        "flex-direction": "row",
-                    })
-                    .addClass("download-button-container");
-                $buttonWrapper.prependTo($button.parent());
-                $buttonWrapper.append($button);
-
-                const $optionMenu = createOptionMenu();
-                $buttonWrapper.append($optionMenu);
-
-                $optionMenu.closest(".mantine-Card-root").css({
-                    "overflow": "visible",
-                });
-            });
-        }
-
-        $downloadButton.each((_, button) => {
-            const $button = $(button);
-            if ($button.closest(".mantine-Accordion-content").length) {
-                $button.addClass("downloader-effect-optional");
-            }
+let bindFrame;
+new MutationObserver(() => {
+    if (bindFrame === undefined) {
+        bindFrame = requestAnimationFrame(() => {
+            bindFrame = undefined;
+            bindDownloadButtons();
         });
+    }
+}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["href", "data-disabled"] });
 
-        $downloadButton.filter(":not(.downloader-binded):not([data-disabled=true])").each((_, link) => {
-            const $link = $(link);
-            const dlIcon = $link.find("svg").hasClass("tabler-icon-download");
-            const text = $link.text();
-            $link.addClass("downloader-binded");
-            if (!dlIcon && text !== "Download") {
+$(document).on("click.downloaderOptions", (e) => {
+    if (!$(e.target).closest(".downloader-options-container").length) {
+        $(".downloader-options-menu.show").removeClass("show");
+    }
+});
+
+function isDownloadButton(link) {
+    return link.closest(".mantine-Menu-dropdown") !== null ||
+        (link.closest(mainContentsSelector) !== null &&
+            (link.querySelector("svg.tabler-icon-download") !== null || link.textContent === "Download"));
+}
+
+function bindDownloadButtons() {
+    const links = new Set();
+    const linksWithSettings = new Set();
+    if (modelPagePattern.test(location.pathname)) {
+        const $mainLinks = $(mainContentsSelector).find(downloadLinkSelector);
+        const $dropdownLinks = $(".mantine-Menu-dropdown").find(downloadLinkSelector);
+        $mainLinks.add($dropdownLinks).each((_, link) => {
+            if (!isDownloadButton(link)) {
                 return;
             }
-            $link.addClass("downloader-effect");
-            $link.children().eq(0).css({ "position": "inherit", "z-index": "1000" });
-            $link.off("click.downloader");
-            const allDownloadFunc = async (e) => {
-                if (e.currentTarget.tagName === "BUTTON") {
-                    const $target = $(e.currentTarget);
-                    if ($target.next().attr("id") === "mantine-rm-dropdown") {
-                        return;
-                    }
-                    await new Promise((resolve) => {
-                        let interval = setInterval(() => {
-                            if ($target.next().hasClass("mantine-Menu-dropdown")) {
-                                resolve();
-                                clearInterval(interval);
-                            }
-                        }, 10);
-                    });
-                    const $dropdown = $target.next();
-                    $dropdown.find("a").each((_, a) => {
-                        const $a = $(a);
-                        $a.addClass("downloader-effect");
-                        $a.children().each((_, div) => $(div).css({ "z-index": "100" }));
-                        $a.on("click.downloader", allDownloadFunc);
-                    });
-                    $dropdown.children().eq(0).css({ "display": "flex", "flex-direction": "column", "row-gap": "3px" });
-                    console.info($dropdown);
-                } else {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    downloadAll(e.currentTarget.href);
-                }
-            };
-            $link.on("click.downloader", allDownloadFunc);
+
+            links.add(link);
+            if (!link.closest(".mantine-Menu-dropdown, .mantine-Accordion-content")) {
+                linksWithSettings.add(link);
+            }
         });
-        if ($mainContents.find("[data-tour='model:download']:not(.downloader-binded)").length === 0) {
-            clearInterval(intervalId);
-            intervalId = undefined;
+    }
+
+    $("a.downloader-binded").each((_, link) => {
+        if (!links.has(link)) {
+            $(link).removeClass("downloader-binded downloader-effect downloader-effect-optional");
         }
-    }, INTERVAL);
+    });
+    $(".downloader-options-container").each((_, menu) => {
+        if (!linksWithSettings.has(menu.previousElementSibling)) {
+            menu.remove();
+        }
+    });
+
+    for (const link of links) {
+        const $link = $(link);
+        if (!$link.hasClass("downloader-binded")) {
+            $link.addClass("downloader-binded downloader-effect");
+            $link.children().eq(0).css({ "position": "inherit", "z-index": "1000" });
+        }
+        $link.toggleClass("downloader-effect-optional", $link.closest(".mantine-Accordion-content").length > 0);
+        if (linksWithSettings.has(link) && !$link.next().is(".downloader-options-container")) {
+            // Leave the site's link in place so React can replace it on version changes.
+            $link.after(createOptionMenu());
+        }
+    }
 }
 
 function createOptionMenu() {
@@ -358,12 +303,6 @@ function createOptionMenu() {
     $optBtn.on("click", (e) => {
         e.stopPropagation();
         $menu.toggleClass("show");
-    });
-
-    $(document).on("click", (e) => {
-        if (!$(e.target).closest(".downloader-options-container").length) {
-            $menu.removeClass("show");
-        }
     });
 
     $container.append($optBtn).append($menu);
